@@ -9,6 +9,7 @@ from pathlib import Path
 from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import requests
+import time
 
 logging.basicConfig(
     level=logging.INFO,
@@ -25,6 +26,8 @@ ORG_ID = 1
 TIMEZONE = "Europe/Madrid"
 MAX_WORKERS = 3
 TELEGRAM_BATCH_SIZE = 10
+TELEGRAM_RETRIES = 2       # Número de reintentos extra tras el primer fallo
+TELEGRAM_RETRY_DELAY = 60  # Segundos de espera antes de reintentar
 
 
 def load_env_file(env_path: Path) -> None:
@@ -101,7 +104,6 @@ def render_panel(
 
     return panel_id, None
 
-
 def send_telegram_album(bot_token: str, target_cfg: dict, image_paths: list[Path], time_range: str) -> bool:
     telegram_url = f"https://api.telegram.org/bot{bot_token}/sendMediaGroup"
     timestamp = datetime.now().strftime("%H:%M:%S")
@@ -111,34 +113,44 @@ def send_telegram_album(bot_token: str, target_cfg: dict, image_paths: list[Path
 
     for batch_idx in range(0, len(image_paths), TELEGRAM_BATCH_SIZE):
         batch = image_paths[batch_idx:batch_idx + TELEGRAM_BATCH_SIZE]
-        media_group = []
-        files = {}
+        batch_ok = False
 
-        try:
-            for idx, path in enumerate(batch):
-                media_item = {"type": "photo", "media": f"attach://{path.name}"}
-                if batch_idx == 0 and idx == 0:
-                    media_item["caption"] = caption
-                media_group.append(media_item)
-                files[path.name] = open(path, "rb")
+        for attempt in range(1, TELEGRAM_RETRIES + 2):  # 1 intento inicial + N reintentos
+            media_group = []
+            files = {}
 
-            resp = requests.post(
-                telegram_url,
-                data={"chat_id": target_cfg["chat_id"], "media": json.dumps(media_group)},
-                files=files,
-                timeout=60
-            )
-            if resp.status_code == 200:
-                logger.info(f"Álbum enviado a {target_cfg['chat_id']} ({len(batch)} imágenes).")
-            else:
-                logger.error(f"Error API Telegram ({resp.status_code}): {resp.text}")
-                all_ok = False
-        except requests.RequestException as exc:
-            logger.error(f"Excepción al enviar a Telegram: {exc}")
+            try:
+                for idx, path in enumerate(batch):
+                    media_item = {"type": "photo", "media": f"attach://{path.name}"}
+                    if batch_idx == 0 and idx == 0:
+                        media_item["caption"] = caption
+                    media_group.append(media_item)
+                    files[path.name] = open(path, "rb")
+
+                resp = requests.post(
+                    telegram_url,
+                    data={"chat_id": target_cfg["chat_id"], "media": json.dumps(media_group)},
+                    files=files,
+                    timeout=60
+                )
+                if resp.status_code == 200:
+                    logger.info(f"Álbum enviado a {target_cfg['chat_id']} ({len(batch)} imágenes).")
+                    batch_ok = True
+                    break
+
+                logger.error(f"Error API Telegram ({resp.status_code}) [intento {attempt}]: {resp.text}")
+            except requests.RequestException as exc:
+                logger.error(f"Excepción al enviar a Telegram [intento {attempt}]: {exc}")
+            finally:
+                for f in files.values():
+                    f.close()
+
+            if attempt <= TELEGRAM_RETRIES:
+                logger.warning(f"Reintentando envío a {target_cfg['chat_id']} en {TELEGRAM_RETRY_DELAY} segundos...")
+                time.sleep(TELEGRAM_RETRY_DELAY)
+
+        if not batch_ok:
             all_ok = False
-        finally:
-            for f in files.values():
-                f.close()
 
     return all_ok
 
