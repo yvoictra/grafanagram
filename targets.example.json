@@ -9,8 +9,14 @@
     "height": 600,
     "scale": 2,
     "push_urls_env": [
-      "UPTIME_KUMA_1",
-      "CRONITOR_URL"
+      {
+        "env": "UPTIME_KUMA_1",
+        "type": "generic"
+      },
+      {
+        "env": "HEALTHCHECKS_HOME",
+        "type": "healthcheck"
+      }
     ]
   },
   "servidor_secundario": {

@@ -1,6 +1,6 @@
 # Grafanagram
 
-Herramienta en Python para renderizar paneles individuales de **Grafana** en alta resolución mediante `grafana-image-renderer` y enviarlos agrupados como álbum a canales o chats de **Telegram**, con soporte opcional para notificaciones **Push** (Uptime Kuma, Cronitor, Healthchecks, etc.).
+Herramienta en Python para renderizar paneles individuales de **Grafana** en alta resolución mediante `grafana-image-renderer` y enviarlos agrupados como álbum a canales o chats de **Telegram**, con soporte opcional para notificaciones **Push** (Uptime Kuma, Cronitor, Healthchecks.io, etc.).
 
 Diseñado para ejecutarse de forma desatendida desde `cron` o `systemd`, soportando múltiples dashboards y destinos mediante un fichero de configuración declarativo (`targets.json`).
 
@@ -8,26 +8,26 @@ Diseñado para ejecutarse de forma desatendida desde `cron` o `systemd`, soporta
 
 ## Características
 
-* **Arquitectura multi-target:** Gestiona múltiples dashboards, canales de Telegram y listas de paneles desde un único archivo `targets.json`.
-* **Renderizado concurrente:** Descarga paneles en paralelo mediante `ThreadPoolExecutor` manteniendo el orden exacto definido en la configuración.
-* **Monitorización Push (0 a X endpoints):** Permite notificar opcionalmente a una o varias instancias de **Uptime Kuma**, **Cronitor** o servicios compatibles tras cada envío exitoso a Telegram.
-* **Gestión segura de credenciales:** Carga variables de entorno desde `.env` sin dependencias externas ni secretos expuestos en el código o en los logs.
-* **Limpieza automática:** Utiliza directorios temporales aislados (`tempfile`) que se eliminan automáticamente al finalizar, evitando colisiones entre ejecuciones simultáneas.
-* **Soporte nativo para límites de Telegram:** Divide automáticamente los envíos en lotes de hasta 10 imágenes (`sendMediaGroup`).
-* **Modo de prueba (`--dry-run`):** Permite validar el renderizado contra Grafana sin enviar mensajes reales a Telegram ni disparar pings de monitorización.
+- **Arquitectura multi-target:** Gestiona múltiples dashboards, canales de Telegram y listas de paneles desde un único archivo `targets.json`.
+- **Renderizado concurrente:** Descarga paneles en paralelo mediante `ThreadPoolExecutor` manteniendo el orden exacto definido en la configuración.
+- **Monitorización Push (0 a X endpoints):** Permite notificar opcionalmente a una o varias instancias de **Uptime Kuma**, **Cronitor** (`type: "generic"`) o **Healthchecks.io** (`type: "healthcheck"`, con soporte de `/start`, fin OK y `/fail`).
+- **Gestión segura de credenciales:** Carga variables de entorno desde `.env` sin dependencias externas ni secretos expuestos en el código o en los logs.
+- **Limpieza automática:** Utiliza directorios temporales aislados (`tempfile`) que se eliminan automáticamente al finalizar, evitando colisiones entre ejecuciones simultáneas.
+- **Soporte nativo para límites de Telegram:** Divide automáticamente los envíos en lotes de hasta 10 imágenes (`sendMediaGroup`) con reintentos automáticos en caso de error temporal de red.
+- **Modo de prueba (`--dry-run`):** Permite validar el renderizado contra Grafana sin enviar mensajes reales a Telegram ni disparar pings de monitorización.
 
 ---
 
 ## Requisitos
 
-* **Python 3.10+**
-* Librería `requests`:
+- **Python 3.10+**
+- Librería `requests`:
   ```bash
   pip install requests
   ```
-* Instancia de **Grafana** con el servicio **`grafana-image-renderer`** (v4.0+ recomendado) operativo y configurado.
-* Un **Service Account Token** de Grafana con permisos de lectura sobre los dashboards a exportar.
-* Un **Bot de Telegram** creado con [@BotFather](https://t.me/BotFather) y añadido como administrador en los canales/grupos de destino.
+- Instancia de **Grafana** con el servicio **`grafana-image-renderer`** (v4.0+ recomendado) operativo y configurado.
+- Un **Service Account Token** de Grafana con permisos de lectura sobre los dashboards a exportar.
+- Un **Bot de Telegram** creado con [@BotFather](https://t.me/BotFather) y añadido como administrador en los canales/grupos de destino.
 
 ---
 
@@ -66,17 +66,20 @@ Diseñado para ejecutarse de forma desatendida desde `cron` o `systemd`, soporta
    GRAFANA_TOKEN="glsa_xxxxxxxxxxxxxxxxxxxxxxxxxxxx"
    TELEGRAM_BOT_TOKEN="123456789:ABCdefGHIjklMNOpqrsTUVwxyz"
 
-   # Opcional: URLs de monitorización Push (Uptime Kuma, Cronitor, etc.)
+   # Opcional: URLs de monitorización Push
+   # Para 'generic' (Uptime Kuma, Cronitor, etc.)
    UPTIME_KUMA_1="[https://status1.example.com/api/push/xxxxxxxx?status=up&msg=OK&ping=](https://status1.example.com/api/push/xxxxxxxx?status=up&msg=OK&ping=)"
-   UPTIME_KUMA_2="[https://status2.example.com/api/push/yyyyyyyy?status=up&msg=OK&ping=](https://status2.example.com/api/push/yyyyyyyy?status=up&msg=OK&ping=)"
    CRONITOR_URL="[https://cronitor.link/p/zzzzzzzz/grafana-export](https://cronitor.link/p/zzzzzzzz/grafana-export)"
+
+   # Para 'healthcheck' (Healthchecks.io): SOLO la URL base, sin '/start' ni barra final
+   HEALTHCHECKS_MAIN="[https://hc-ping.com/your-check-uuid](https://hc-ping.com/your-check-uuid)"
    ```
 
 3. **Define tus objetivos en `targets.json`:**
    ```bash
    cp targets.example.json targets.json
    ```
-   Edita `targets.json` adaptando los UIDs de dashboard, IDs de panel, canales de Telegram y variables de push opcionales:
+   Edita `targets.json` adaptando los UIDs de dashboard, IDs de panel, canales de Telegram y notificaciones push opcionales:
    ```json
    {
      "nodo_principal": {
@@ -89,16 +92,29 @@ Diseñado para ejecutarse de forma desatendida desde `cron` o `systemd`, soporta
        "height": 600,
        "scale": 2,
        "push_urls_env": [
-         "UPTIME_KUMA_1",
-         "UPTIME_KUMA_2",
-         "CRONITOR_URL"
+         {
+           "env": "UPTIME_KUMA_1",
+           "type": "generic"
+         },
+         {
+           "env": "HEALTHCHECKS_MAIN",
+           "type": "healthcheck"
+         }
        ]
      }
    }
    ```
 
+   #### Tipos de notificación en `push_urls_env`
+
+   | Valor de `type` | Comportamiento | Ejemplo de uso |
+   | :--- | :--- | :--- |
+   | `"generic"` | Envía un único `GET` al finalizar correctamente el envío a Telegram. | Uptime Kuma, Cronitor |
+   | `"healthcheck"` | Envía `GET` a `<URL>/start` al comenzar, `<URL>` si termina OK y `<URL>/fail` si falla. | Healthchecks.io (autoalojado o cloud) |
+
    > **Notas opcionales:**
-   > * `push_urls_env` admite de `0` a `N` nombres de variables definidas en `.env`. Si se omite o se deja vacío (`[]`), no se enviará ninguna notificación push.
+   > * `push_urls_env` admite de `0` a `N` entradas. Si se omite o se deja vacío (`[]`), no se enviará ninguna notificación push.
+   > * En las variables de tipo `"healthcheck"` dentro de `.env`, define únicamente la URL base **sin** barra final ni `/start`.
    > * Si deseas utilizar un bot de Telegram distinto para un target concreto, añade `"bot_token_env": "OTRA_VARIABLE_EN_ENV"` dentro de su bloque en `targets.json`.
 
 ---

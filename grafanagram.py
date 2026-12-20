@@ -2,6 +2,7 @@
 import os
 import sys
 import json
+import time
 import logging
 import argparse
 import tempfile
@@ -9,7 +10,6 @@ from pathlib import Path
 from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import requests
-import time
 
 logging.basicConfig(
     level=logging.INFO,
@@ -104,6 +104,7 @@ def render_panel(
 
     return panel_id, None
 
+
 def send_telegram_album(bot_token: str, target_cfg: dict, image_paths: list[Path], time_range: str) -> bool:
     telegram_url = f"https://api.telegram.org/bot{bot_token}/sendMediaGroup"
     timestamp = datetime.now().strftime("%H:%M:%S")
@@ -155,26 +156,53 @@ def send_telegram_album(bot_token: str, target_cfg: dict, image_paths: list[Path
     return all_ok
 
 
-def send_push_notifications(name: str, target_cfg: dict) -> None:
-    """Envía pings HTTP GET a las URLs de monitorización (Uptime Kuma, Cronitor, etc.) configuradas."""
-    push_env_vars = target_cfg.get("push_urls_env", [])
-    if not push_env_vars:
+def send_push_notifications(name: str, target_cfg: dict, phase: str = "success") -> None:
+    """
+    Envía notificaciones push según el tipo configurado:
+      - 'generic': solo envía GET en la fase 'success' (Uptime Kuma, Cronitor, etc.).
+      - 'healthcheck': envía '/start' al inicio, URL base en 'success' y '/fail' en fallo.
+    """
+    push_entries = target_cfg.get("push_urls_env", [])
+    if not push_entries:
         return
 
-    for env_var in push_env_vars:
-        push_url = os.getenv(env_var)
-        if not push_url:
-            logger.warning(f"[{name}] Variable de entorno '{env_var}' no definida o vacía; se omite push.")
+    for entry in push_entries:
+        if not isinstance(entry, dict) or "env" not in entry:
+            logger.warning(f"[{name}] Entrada inválida en push_urls_env (se esperaba objeto con 'env' y 'type'): {entry}")
             continue
 
+        env_var = entry["env"]
+        push_type = entry.get("type", "generic").lower()
+
+        if push_type == "generic":
+            if phase != "success":
+                continue
+        elif push_type == "healthcheck":
+            pass
+        else:
+            logger.warning(f"[{name}] Tipo de push desconocido '{push_type}' para '{env_var}'; se omite.")
+            continue
+
+        base_url = os.getenv(env_var)
+        if not base_url:
+            logger.warning(f"[{name}] Variable de entorno '{env_var}' no definida o vacía; se omite push ({phase}).")
+            continue
+
+        url = base_url.rstrip("/")
+        if push_type == "healthcheck":
+            if phase == "start":
+                url = f"{url}/start"
+            elif phase == "fail":
+                url = f"{url}/fail"
+
         try:
-            resp = requests.get(push_url, timeout=15)
+            resp = requests.get(url, timeout=15)
             if 200 <= resp.status_code < 300:
-                logger.info(f"[{name}] Push OK -> {env_var} (HTTP {resp.status_code})")
+                logger.info(f"[{name}] Push ({push_type}/{phase}) OK -> {env_var} (HTTP {resp.status_code})")
             else:
-                logger.warning(f"[{name}] Push falló -> {env_var} (HTTP {resp.status_code})")
+                logger.warning(f"[{name}] Push ({push_type}/{phase}) falló -> {env_var} (HTTP {resp.status_code})")
         except requests.RequestException as exc:
-            logger.warning(f"[{name}] Error de red en push -> {env_var}: {exc}")
+            logger.warning(f"[{name}] Error de red en push ({push_type}/{phase}) -> {env_var}: {exc}")
 
 
 def process_target(name: str, target_cfg: dict, grafana_url: str, grafana_token: str, args: argparse.Namespace) -> bool:
@@ -185,6 +213,9 @@ def process_target(name: str, target_cfg: dict, grafana_url: str, grafana_token:
     if not bot_token and not args.dry_run:
         logger.error(f"[{name}] Falta variable de entorno '{bot_env_var}'")
         return False
+
+    if not args.dry_run:
+        send_push_notifications(name, target_cfg, phase="start")
 
     logger.info(f"[{name}] Iniciando exportación de {len(panel_ids)} paneles (rango: {args.range})")
 
@@ -208,6 +239,8 @@ def process_target(name: str, target_cfg: dict, grafana_url: str, grafana_token:
         ordered_images = [results[pid] for pid in panel_ids if pid in results]
         if not ordered_images:
             logger.error(f"[{name}] No se descargó ninguna imagen. Se cancela el envío.")
+            if not args.dry_run:
+                send_push_notifications(name, target_cfg, phase="fail")
             return False
 
         if args.dry_run:
@@ -215,8 +248,7 @@ def process_target(name: str, target_cfg: dict, grafana_url: str, grafana_token:
             return True
 
         sent_ok = send_telegram_album(bot_token, target_cfg, ordered_images, args.range)
-        if sent_ok:
-            send_push_notifications(name, target_cfg)
+        send_push_notifications(name, target_cfg, phase="success" if sent_ok else "fail")
         return sent_ok
 
 
